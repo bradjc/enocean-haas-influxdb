@@ -73,13 +73,13 @@ def packet_to_dict(packet, gateway_id):
         "_meta": {
             "received_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "device_id": packet.sender_hex.replace(":", "").lower(),
-            "receiver": "enocean-python",
+            "receiver": "enocean-generic-gateway",
             "gateway_id": gateway_id,
         },
     }
 
     if packet.dBm:
-        out["rssi"] = -packet.dBm
+        out["rssi"] = float(-packet.dBm)
 
     for shortcut, item in packet.parsed.items():
         # Skip the learn bit itself.
@@ -94,14 +94,19 @@ def packet_to_dict(packet, gateway_id):
 
         if name.startswith("Temperature"):
             name = "Temperature"
-        else:
-            name = RENAMED_DESCRIPTIONS.get(name, name)
+
+        # See if there is a rename mapping to match an old JS version of the
+        # enocean library (https://github.com/enocean-js/node-enocean).
+        name = RENAMED_DESCRIPTIONS.get(name, name)
 
         key = name
         if item["unit"]:
             key += "_" + item["unit"]
-        value = item["raw_value"] if shortcut in RAW_VALUE_SHORTCUTS else item["value"]
-        out[key] = int(value) if name == "Illumination" else value
+        if shortcut in RAW_VALUE_SHORTCUTS:
+            value = float(item["raw_value"])
+        else:
+            value = item["value"]
+        out[key] = value
 
     return out
 
