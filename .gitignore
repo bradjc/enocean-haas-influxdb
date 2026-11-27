@@ -1,0 +1,4 @@
+dist/
+enocean_haas_influxdb.egg-info/
+enocean_haas_influxdb/__pycache__/
+enocean_haas_influxdb/learned_eeps.toml
