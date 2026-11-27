@@ -87,6 +87,11 @@ def packet_to_dict(packet):
             continue
 
         name = item["description"] or shortcut
+
+        # Skip meta fields reporting whether an optional field is present.
+        if name.startswith("Availability of the"):
+            continue
+
         if name.startswith("Temperature"):
             name = "Temperature"
         else:
@@ -136,32 +141,69 @@ def main():
         try:
             # Loop to empty the queue...
             packet = communicator.receive.get(block=True, timeout=1)
+            print("GOT PACKET\n\n")
+            print(packet)
+            print("\n\n\n")
             if isinstance(packet, UTETeachInPacket):
+                print("teach in")
                 learned_eeps[packet.sender_hex] = (packet.rorg_func, packet.rorg_type)
                 save_learned_eeps(EEPS_FILE, learned_eeps)
                 print(
                     "Learned device %s: EEP D2-%02X-%02X"
                     % (packet.sender_hex, packet.rorg_func, packet.rorg_type)
                 )
-            if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.VLD:
+            if packet.packet_type == PACKET.RADIO_ERP1:
+                print("AAA")
+
+                if packet.learn and packet.contains_eep:
+                    print("and a learn!")
+                    learned_eeps[packet.sender_hex] = (
+                        packet.rorg_func,
+                        packet.rorg_type,
+                    )
+                    save_learned_eeps(EEPS_FILE, learned_eeps)
+
                 # Default to D2-05-00 (blinds) for devices that were not learned.
                 rorg_func, rorg_type = learned_eeps.get(packet.sender_hex, (0x05, 0x00))
-                packet.select_eep(rorg_func, rorg_type)
+                eep_found = packet.select_eep(rorg_func, rorg_type)
+                if not eep_found:
+                    print("ERROR COULD NOT GET EEP")
+
                 packet.parse_eep()
                 pprint.pprint(packet_to_dict(packet), width=120)
-            if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.BS4:
-                # parse packet with given FUNC and TYPE
-                packet.parse_eep(0x02, 0x05)
-                pprint.pprint(packet_to_dict(packet), width=120)
-            if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.BS1:
-                # alternatively you can select FUNC and TYPE explicitely
-                packet.select_eep(0x00, 0x01)
-                # parse it
-                packet.parse_eep()
-                pprint.pprint(packet_to_dict(packet), width=120)
-            if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.RPS:
-                packet.parse_eep(0x02, 0x02)
-                pprint.pprint(packet_to_dict(packet), width=120)
+            # if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.BS4:
+            #     print("BBB")
+            #     if packet.learn and packet.contains_eep:
+            #         print("and a learn!")
+            #         learned_eeps[packet.sender_hex] = (
+            #             packet.rorg_func,
+            #             packet.rorg_type,
+            #         )
+            #         save_learned_eeps(EEPS_FILE, learned_eeps)
+
+            #         # if self.learn:
+            #         #     self.contains_eep = self._bit_data[DB0.BIT_7]
+            #         #     if self.contains_eep:
+            #         #         # Get rorg_func and rorg_type from an unidirectional learn packet
+            #         #         self.rorg_func = enocean.utils.from_bitarray(self._bit_data[DB3.BIT_7:DB3.BIT_1])
+            #         #         self.rorg_type = enocean.utils.from_bitarray(self._bit_data[DB3.BIT_1:DB2.BIT_2])
+            #         #         self.rorg_manufacturer = enocean.utils.from_bitarray(self._bit_data[DB2.BIT_2:DB0.BIT_7])
+            #         #         self.logger.debug('learn received, EEP detected, RORG: 0x%02X, FUNC: 0x%02X, TYPE: 0x%02X, Manufacturer: 0x%02X' % (self.rorg, self.rorg_func, self.rorg_type, self.rorg_manufacturer))  # noqa: E501
+
+            #     # parse packet with given FUNC and TYPE
+            #     packet.parse_eep(0x04, 0x01)
+            #     pprint.pprint(packet_to_dict(packet), width=120)
+            # if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.BS1:
+            #     print("CCC")
+            #     # alternatively you can select FUNC and TYPE explicitely
+            #     packet.select_eep(0x00, 0x01)
+            #     # parse it
+            #     packet.parse_eep()
+            #     pprint.pprint(packet_to_dict(packet), width=120)
+            # if packet.packet_type == PACKET.RADIO_ERP1 and packet.rorg == RORG.RPS:
+            #     print("DDD")
+            #     packet.parse_eep(0x02, 0x02)
+            #     pprint.pprint(packet_to_dict(packet), width=120)
         except queue.Empty:
             continue
         except KeyboardInterrupt:
