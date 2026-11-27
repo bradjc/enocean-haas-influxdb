@@ -64,7 +64,7 @@ RENAMED_DESCRIPTIONS = {
 RAW_VALUE_SHORTCUTS = {"CO"}
 
 
-def packet_to_dict(packet):
+def packet_to_dict(packet, gateway_id):
     """Builds a dict out of a parsed EnOcean data packet: its EEP, sender, RSSI
     and parsed values, keyed by description (and unit, if any)."""
     profile = (
@@ -78,7 +78,7 @@ def packet_to_dict(packet):
             "received_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "device_id": packet.sender_hex.replace(":", "").lower(),
             "receiver": "enocean-python",
-            "gateway_id": "/dev/tty.usbserial-FT17TK8G",
+            "gateway_id": gateway_id,
         },
     }
 
@@ -221,7 +221,10 @@ def main():
                         continue
 
                     packet.parse_eep()
-                    data = packet_to_dict(packet)
+                    gateway_id = enocean.utils.to_hex_string(
+                        communicator.base_id
+                    ).replace(":", "").lower()
+                    data = packet_to_dict(packet, gateway_id)
                     pprint.pprint(data, width=120)
                     publish_to_influxdb(influx_client, data)
 
