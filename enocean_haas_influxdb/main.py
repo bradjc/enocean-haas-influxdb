@@ -197,10 +197,11 @@ def main():
                     )
                     save_learned_eeps(EEPS_FILE, learned_eeps)
                 else:
-                    # Default to D2-05-00 (blinds) for devices that were not learned.
-                    rorg_func, rorg_type = learned_eeps.get(
-                        packet.sender_hex, (0x05, 0x00)
-                    )
+                    if packet.sender_hex not in learned_eeps:
+                        print(f"Unknown device: {packet.sender_hex}")
+                        continue
+
+                    rorg_func, rorg_type = learned_eeps[packet.sender_hex]
                     eep_found = packet.select_eep(rorg_func, rorg_type)
                     if not eep_found:
                         continue
