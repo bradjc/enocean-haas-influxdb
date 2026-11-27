@@ -1,18 +1,17 @@
-from enocean.consolelogger import init_logging
-import enocean.utils
-from enocean.communicators.serialcommunicator import SerialCommunicator
-from enocean.protocol.packet import RadioPacket, UTETeachInPacket
-from enocean.protocol.constants import PACKET, RORG
 import datetime
-import influxdb
 import logging
 import os
 import pprint
-import sys
 import tomllib
-import traceback
 import queue
 
+import enocean.consolelogger
+import enocean.utils
+import enocean.communicators.serialcommunicator
+import enocean.protocol.packet
+import enocean.protocol.constants
+
+import influxdb
 
 # Hardcoded path to the EnOcean USB serial gateway.
 SERIAL_PORT = "/tmp/enocean-FT17TK8G"
@@ -145,7 +144,7 @@ def publish_to_influxdb(client, packet_dict):
 
 
 def main():
-    init_logging(level=logging.ERROR)
+    enocean.consolelogger.init_logging(level=logging.ERROR)
 
     influx_config = load_influx_config(INFLUX_CONFIG_FILE_PATH)
     influx_client = influxdb.InfluxDBClient(
@@ -159,7 +158,9 @@ def main():
         verify_ssl=True,
     )
 
-    communicator = SerialCommunicator(port=SERIAL_PORT)
+    communicator = enocean.communicators.serialcommunicator.SerialCommunicator(
+        port=SERIAL_PORT
+    )
     communicator.start()
 
     base_id = enocean.utils.to_hex_string(communicator.base_id)
@@ -178,14 +179,14 @@ def main():
             # Loop to empty the queue...
             packet = communicator.receive.get(block=True, timeout=1)
 
-            if isinstance(packet, UTETeachInPacket):
+            if isinstance(packet, enocean.protocol.packet.UTETeachInPacket):
                 learned_eeps[packet.sender_hex] = (packet.rorg_func, packet.rorg_type)
                 save_learned_eeps(EEPS_FILE, learned_eeps)
 
                 print(
                     f"Learned device {packet.sender_hex}: EEP {packet.rorg:02X}-{packet.rorg_func:02X}-{packet.rorg_type:02X}"
                 )
-            if packet.packet_type == PACKET.RADIO_ERP1:
+            if packet.packet_type == enocean.protocol.constants.PACKET.RADIO_ERP1:
                 if packet.learn and packet.contains_eep:
                     print(
                         f"Learned device {packet.sender_hex}: EEP {packet.rorg:02X}-{packet.rorg_func:02X}-{packet.rorg_type:02X}"
