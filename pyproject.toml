@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enocean-haas-influxdb"
+version = "0.1.0"
+description = "Bridges EnOcean radio telegrams to InfluxDB via Home Assistant."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "enocean",
+]
+
+[project.scripts]
+enocean-haas-influxdb = "enocean_haas_influxdb.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
