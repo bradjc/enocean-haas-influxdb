@@ -1,3 +1,4 @@
+import argparse
 import datetime
 import logging
 import os
@@ -12,12 +13,16 @@ import enocean.protocol.packet
 import enocean.protocol.constants
 
 import influxdb
+import paho.mqtt.client
 
-# Hardcoded path to the EnOcean USB serial gateway.
+# Default serial port of the EnOcean receiver, overridable with --port.
 SERIAL_PORT = "/tmp/enocean-FT17TK8G"
 
-# Config file with the InfluxDB connection settings.
+# Default path to the InfluxDB config file, overridable with --influx-config.
 INFLUX_CONFIG_FILE_PATH = "/etc/swarm-gateway/influx.conf"
+
+# Path to the MQTT broker config file, used when --hass-mqtt is given.
+MQTT_CONFIG_FILE_PATH = "/etc/swarm-gateway/mqtt.conf"
 
 # File storing the EEP learned from each device's UTE teach-in, so it survives restarts.
 EEPS_FILE = os.path.join(
@@ -110,8 +115,8 @@ def packet_to_dict(packet, gateway_id):
     return out
 
 
-def load_influx_config(path):
-    """Loads the InfluxDB connection settings from a simple key=value config file."""
+def load_key_value_config(path):
+    """Loads settings from a simple key=value config file."""
     config = {}
     with open(path) as f:
         for line in f:
@@ -119,6 +124,19 @@ def load_influx_config(path):
             if len(fields) == 2:
                 config[fields[0].strip()] = fields[1].strip()
     return config
+
+
+def create_influxdb_client(config):
+    return influxdb.InfluxDBClient(
+        config["url"],
+        config["port"],
+        config["username"],
+        config["password"],
+        config["database"],
+        ssl=True,
+        gzip=True,
+        verify_ssl=True,
+    )
 
 
 def publish_to_influxdb(client, packet_dict):
@@ -140,26 +158,87 @@ def publish_to_influxdb(client, packet_dict):
         points.append(point)
 
     client.write_points(points)
-    # print(points)
+
+
+def create_mqtt_client(config):
+    client = paho.mqtt.client.Client(
+        callback_api_version=paho.mqtt.client.CallbackAPIVersion.VERSION2
+    )
+    if config.get("username"):
+        client.username_pw_set(config["username"], config.get("password"))
+    client.connect(config["host"], int(config.get("port", 1883)))
+    client.loop_start()
+    return client
+
+
+def publish_to_mqtt(client, base_topic, packet_dict):
+    """Publishes a packet_to_dict() result to MQTT, one retained message per
+    key:value pair (except device and _meta), to <base_topic>/<device_id>/<key>."""
+    device_id = packet_dict["_meta"]["device_id"]
+    for key, value in packet_dict.items():
+        if key in ("device", "_meta"):
+            continue
+        client.publish(
+            f"{base_topic}/{device_id}/{key}", payload=str(value), retain=True
+        )
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Bridges EnOcean radio telegrams to InfluxDB, MQTT, and/or stdout."
+    )
+    parser.add_argument(
+        "--port",
+        default=SERIAL_PORT,
+        help="Serial port of the EnOcean receiver (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--influx-config",
+        default=INFLUX_CONFIG_FILE_PATH,
+        help="Path to the InfluxDB config file (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--influxdbv1",
+        action="store_true",
+        help="Publish to InfluxDB v1.",
+    )
+    parser.add_argument(
+        "--hass-mqtt",
+        action="store_true",
+        help="Publish to a Home Assistant MQTT broker.",
+    )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Print packets locally. Used if no other publishing mode is selected.",
+    )
+
+    args = parser.parse_args()
+    if not (args.influxdbv1 or args.hass_mqtt or args.local):
+        args.local = True
+
+    return args
 
 
 def main():
+    args = parse_args()
+
     enocean.consolelogger.init_logging(level=logging.ERROR)
 
-    influx_config = load_influx_config(INFLUX_CONFIG_FILE_PATH)
-    influx_client = influxdb.InfluxDBClient(
-        influx_config["url"],
-        influx_config["port"],
-        influx_config["username"],
-        influx_config["password"],
-        influx_config["database"],
-        ssl=True,
-        gzip=True,
-        verify_ssl=True,
-    )
+    influx_client = None
+    if args.influxdbv1:
+        influx_config = load_key_value_config(args.influx_config)
+        influx_client = create_influxdb_client(influx_config)
+
+    mqtt_client = None
+    mqtt_topic = None
+    if args.hass_mqtt:
+        mqtt_config = load_key_value_config(MQTT_CONFIG_FILE_PATH)
+        mqtt_client = create_mqtt_client(mqtt_config)
+        mqtt_topic = mqtt_config["topic"]
 
     communicator = enocean.communicators.serialcommunicator.SerialCommunicator(
-        port=SERIAL_PORT
+        port=args.port
     )
     communicator.start()
 
@@ -209,14 +288,23 @@ def main():
                     packet.parse_eep()
 
                     data = packet_to_dict(packet, gateway_id)
-                    pprint.pprint(data, width=120)
-                    publish_to_influxdb(influx_client, data)
+
+                    if args.local:
+                        pprint.pprint(data, width=120)
+                    if args.influxdbv1:
+                        publish_to_influxdb(influx_client, data)
+                    if args.hass_mqtt:
+                        publish_to_mqtt(mqtt_client, mqtt_topic, data)
 
         except queue.Empty:
             continue
 
     if communicator.is_alive():
         communicator.stop()
+
+    if mqtt_client is not None:
+        mqtt_client.loop_stop()
+        mqtt_client.disconnect()
 
 
 if __name__ == "__main__":
