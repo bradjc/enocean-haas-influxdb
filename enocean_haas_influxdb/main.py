@@ -1,8 +1,10 @@
 import argparse
 import datetime
+import json
 import logging
 import os
 import pprint
+import re
 import tomllib
 import queue
 
@@ -21,8 +23,8 @@ SERIAL_PORT = "/tmp/enocean-FT17TK8G"
 # Default path to the InfluxDB config file, overridable with --influx-config.
 INFLUX_CONFIG_FILE_PATH = "/etc/swarm-gateway/influx.conf"
 
-# Path to the MQTT broker config file, used when --hass-mqtt is given.
-MQTT_CONFIG_FILE_PATH = "/etc/swarm-gateway/mqtt.conf"
+# Path to the MQTT broker config file, used when --haas-mqtt is given.
+MQTT_CONFIG_FILE_PATH = "/etc/swarm-gateway/haas-mqtt.conf"
 
 # File storing the EEP learned from each device's UTE teach-in, so it survives restarts.
 EEPS_FILE = os.path.join(
@@ -171,16 +173,101 @@ def create_mqtt_client(config):
     return client
 
 
+# Prefix Home Assistant's MQTT integration watches for discovery messages
+# (its default "discovery_prefix" setting).
+HAAS_DISCOVERY_PREFIX = "homeassistant"
+
+# Home Assistant device_class for the names this gateway already treats
+# specially above (see RENAMED_DESCRIPTIONS / the Temperature special-case).
+SENSOR_DEVICE_CLASSES = {
+    "Temperature": "temperature",
+    "Humidity": "humidity",
+    "Illumination": "illuminance",
+    "rssi": "signal_strength",
+}
+
+# Fields published as a Home Assistant binary_sensor (On/Off) instead of a
+# regular sensor, with their device_class, keyed by name. Keyed by the EEP's
+# "description" (what packet_to_dict uses as the name), not the shortcut: the
+# CO shortcut's description is "Contact".
+BINARY_SENSOR_DEVICE_CLASSES = {
+    "Contact": "opening",  # EnOcean CO shortcut: raw_value 0 = open, 1 = closed.
+}
+
+
+def slugify(value):
+    """Converts a string into a lowercase, alnum/underscore-only slug suitable
+    for use in an MQTT topic or Home Assistant object_id."""
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+
+
 def publish_to_mqtt(client, base_topic, packet_dict):
-    """Publishes a packet_to_dict() result to MQTT, one retained message per
-    key:value pair (except device and _meta), to <base_topic>/<device_id>/<key>."""
-    device_id = packet_dict["_meta"]["device_id"]
+    """Publishes a packet_to_dict() result to MQTT using Home Assistant's MQTT
+    discovery format, so each field shows up as a sensor entity, grouped under
+    its device, without creating anything by hand in Home Assistant.
+    https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery"""
+    meta = packet_dict["_meta"]
+    device_id = meta["device_id"]
+    device_info = {
+        "identifiers": [device_id],
+        "name": packet_dict["device"] or device_id,
+        "manufacturer": "EnOcean",
+    }
+
     for key, value in packet_dict.items():
         if key in ("device", "_meta"):
             continue
+
+        # The unit, if any, was appended to the name as "_<unit>" in packet_to_dict.
+        name, _, unit = key.partition("_")
+        object_id = slugify(f"{device_id}_{key}")
+        state_topic = f"{base_topic}/{device_id}/{key}"
+
+        if name in BINARY_SENSOR_DEVICE_CLASSES:
+            config_payload = {
+                "name": name,
+                "unique_id": object_id,
+                "state_topic": state_topic,
+                "device": device_info,
+                "device_class": BINARY_SENSOR_DEVICE_CLASSES[name],
+            }
+            client.publish(
+                f"{HAAS_DISCOVERY_PREFIX}/binary_sensor/{object_id}/config",
+                payload=json.dumps(config_payload),
+                retain=True,
+            )
+            client.publish(
+                state_topic, payload="ON" if value == 0 else "OFF", retain=True
+            )
+            continue
+
+        config_payload = {
+            "name": name,
+            "unique_id": object_id,
+            "state_topic": state_topic,
+            "device": device_info,
+        }
+        if unit:
+            config_payload["unit_of_measurement"] = unit
+        if name in SENSOR_DEVICE_CLASSES:
+            config_payload["device_class"] = SENSOR_DEVICE_CLASSES[name]
+        if name == "rssi":
+            config_payload["entity_category"] = "diagnostic"
+            config_payload.setdefault("unit_of_measurement", "dB")
+            # packet_to_dict negates the radio's dBm reading; undo that here
+            # so Home Assistant sees the actual (negative) dBm value.
+            value = -value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            config_payload["state_class"] = "measurement"
+
+        # Retained so Home Assistant (re)discovers the entity on restart
+        # without this gateway having to resend it.
         client.publish(
-            f"{base_topic}/{device_id}/{key}", payload=str(value), retain=True
+            f"{HAAS_DISCOVERY_PREFIX}/sensor/{object_id}/config",
+            payload=json.dumps(config_payload),
+            retain=True,
         )
+        client.publish(state_topic, payload=str(value), retain=True)
 
 
 def parse_args():
@@ -203,7 +290,7 @@ def parse_args():
         help="Publish to InfluxDB v1.",
     )
     parser.add_argument(
-        "--hass-mqtt",
+        "--haas-mqtt",
         action="store_true",
         help="Publish to a Home Assistant MQTT broker.",
     )
@@ -214,7 +301,7 @@ def parse_args():
     )
 
     args = parser.parse_args()
-    if not (args.influxdbv1 or args.hass_mqtt or args.local):
+    if not (args.influxdbv1 or args.haas_mqtt or args.local):
         args.local = True
 
     return args
@@ -232,7 +319,7 @@ def main():
 
     mqtt_client = None
     mqtt_topic = None
-    if args.hass_mqtt:
+    if args.haas_mqtt:
         mqtt_config = load_key_value_config(MQTT_CONFIG_FILE_PATH)
         mqtt_client = create_mqtt_client(mqtt_config)
         mqtt_topic = mqtt_config["topic"]
@@ -293,7 +380,7 @@ def main():
                         pprint.pprint(data, width=120)
                     if args.influxdbv1:
                         publish_to_influxdb(influx_client, data)
-                    if args.hass_mqtt:
+                    if args.haas_mqtt:
                         publish_to_mqtt(mqtt_client, mqtt_topic, data)
 
         except queue.Empty:
