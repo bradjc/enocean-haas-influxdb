@@ -87,6 +87,27 @@ enocean-haas-influxdb [--port PORT] [--influx-config PATH] [--influxdbv1] [--haa
 `--influxdbv1`, `--haas-mqtt`, and `--local` can be combined — zero or more can be given. If
 none are given, `--local` is used by default.
 
+## Running as a systemd service
+
+```ini
+[Unit]
+Description=EnOcean to InfluxDB/MQTT gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/enocean-haas-influxdb --influxdbv1 --haas-mqtt
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+If `--port` points at a `socat`-forwarded pty (see above), add `After=` and `Requires=` on
+that socat unit's name (e.g. `socat-enocean.service`) so this service only starts once the
+forwarded serial port exists.
+
 ## InfluxDB v1 config
 
 Used when `--influxdbv1` is given. A simple `key=value` file, read from `--influx-config`
