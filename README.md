@@ -15,6 +15,61 @@ pyproject-build
 pip install dist/*.whl
 ```
 
+## Forwarding the EnOcean dongle over the network
+
+This tool talks to the EnOcean USB receiver over a serial port, but the receiver and the
+machine running this tool don't have to be the same box. The default `--port` value,
+`/tmp/enocean-FT17TK8G`, is a `socat`-created local pseudo-terminal, not the dongle's real
+device node — the dongle stays plugged into a separate "gateway" machine, which forwards it
+over the network with `ser2net`, and this tool's machine reconnects to that stream with
+`socat`.
+
+### On the gateway device (where the dongle is plugged in): ser2net
+
+Install `ser2net` and point it at the dongle's device node (e.g.
+`/dev/tty.usbserial-FT17TK8G`), exposing it as a raw TCP port. EnOcean USB300 dongles speak
+ESP3 at 57600 baud, 8N1. For ser2net v4 (`/etc/ser2net.yaml`):
+
+```yaml
+connection: &enocean
+  accepter: tcp,4001
+  connector: serialdev,/dev/tty.usbserial-FT17TK8G,57600n81,local
+  options:
+    kickolduser: true
+```
+
+Restart the `ser2net` service after editing the config. Only one client can hold the port at
+a time, so `kickolduser`/the equivalent reconnect option keeps a stale connection from locking
+everyone else out.
+
+### On the device running this tool: socat
+
+Use `socat` to connect to that TCP port and re-expose it locally as a pseudo-terminal at the
+path this tool expects:
+
+```bash
+socat pty,link=/tmp/enocean-FT17TK8G,raw,waitslave tcp:<gateway-ip>:3334
+```
+
+`socat` exits if the TCP connection drops, so run it under a supervisor that restarts it
+automatically, e.g. a systemd unit with `Restart=always`:
+
+```ini
+[Unit]
+Description=Forward EnOcean dongle from <gateway-ip> to a local pty
+
+[Service]
+ExecStart=/usr/bin/socat pty,link=/tmp/enocean-FT17TK8G,raw,waitslave tcp:<gateway-ip>:4001
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Once `/tmp/enocean-FT17TK8G` exists, run `enocean-haas-influxdb` (its default `--port`
+already points at it) as usual.
+
 ## Usage
 
 ```bash
